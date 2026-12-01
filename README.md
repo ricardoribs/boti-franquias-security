@@ -1,96 +1,118 @@
-# Boti-Franquias 360: Pipeline Seguro de Analytics
+# Boti Franquias Security
 
-![Airflow](https://img.shields.io/badge/Orchestration-Apache%20Airflow-blue?style=for-the-badge&logo=apacheairflow)
-![Security](https://img.shields.io/badge/Focus-Data%20Security%20(LGPD)-red?style=for-the-badge&logo=security)
-![Docker](https://img.shields.io/badge/Infrastructure-Docker-2496ED?style=for-the-badge&logo=docker)
-![Python](https://img.shields.io/badge/Code-Python%203.12-yellow?style=for-the-badge&logo=python)
+Privacy-conscious ELT demonstration for franchise sales analytics, orchestrated with Apache Airflow and deployed with Docker Compose.
 
-> **Business Case:** Pipeline ELT focado na ingestão de dados de marketing e vendas de franqueados, com anonimização de dados sensíveis (PII) na origem para conformidade com a LGPD.
+## Executive Summary
 
----
+This project demonstrates a small batch pipeline that generates synthetic franchise sales records, replaces customer email addresses with deterministic SHA-256 hashes, and loads the resulting records into PostgreSQL. Airflow manages the extraction and load tasks.
 
-## Sobre o Projeto
+The repository is a learning and portfolio demonstration. It does not connect to Salesforce, advertising platforms, or any other external API, and it does not process real customer data.
 
-Este projeto simula um cenário real de **Analytics Engineering no varejo**: integrar dados de CRM e plataformas de Ads para medir a **rentabilidade de franqueados**, garantindo privacidade e segurança desde a origem.
-
-### Desafio
-
-Cruzar dados de clientes para métricas de recorrência (ex.: LTV) sem jamais expor informações pessoais.
-
-### Solução
-
-Um pipeline em Airflow que aplica **hashing SHA-256 na extração**, eliminando dados sensíveis antes mesmo da persistência no Data Warehouse.
-
----
-
-## Arquitetura de Segurança (Privacy by Design)
-
-O fluxo foi desenhado com o princípio de **não armazenar PII em nenhum momento**.
+## Architecture
 
 ```mermaid
-graph LR
-    subgraph Fontes_Externas
-    A[CRM Salesforce]
-    B[Facebook Ads API]
-    end
-
-    subgraph Ingestao_Segura_Airflow
-    A -->|Extracao Python| C{Funcao de Hash}
-    B -->|Extracao Python| D[Dados de Custo]
-    C -->|SHA-256| E[Dado Anonimizado]
-    end
-
-    subgraph Data_Warehouse
-    E -->|Carga| F[(PostgreSQL - Tabela Vendas)]
-    D -->|Carga| G[(PostgreSQL - Tabela Ads)]
-    end
-
-    style C fill:#ff9999,stroke:#333,stroke-width:2px
-    style E fill:#99ff99,stroke:#333,stroke-width:2px
+flowchart LR
+    A[ Synthetic sales source ] --> B[ Airflow extraction task ]
+    B --> C[ Hash email with SHA-256 ]
+    C --> D[ Remove original email field ]
+    D --> E[ Write intermediate CSV ]
+    E --> F[ Airflow load task ]
+    F --> G[( PostgreSQL: vendas_raw )]
+    H[ Airflow scheduler and webserver ] -. orchestrate .-> B
+    H -. orchestrate .-> F
 ```
 
+The Airflow metadata database and the `vendas_raw` table use the PostgreSQL service defined in `docker-compose.yaml`. The DAG writes an intermediate file to `/tmp/vendas_franquias_seguro.csv` in the Airflow task environment.
 
-## Tech Stack
- • Orquestração: Apache Airflow 2.9 (Containerizado)
- • Linguagem: Python 3.12 (Pandas, Hashlib)
- • Banco de Dados: PostgreSQL 13
- • Segurança: Algoritmo SHA-256 para mascaramento de PII
- • Infraestrutura: Docker & Docker Compose
+## Pipeline Behavior
 
-## Detalhes da Implementação
-No DAG boti_franquias_etl, a execução está dividida em três grandes blocos:
-1. Mock de APIs
-Simulação de retornos JSON do CRM e Ads.
+The `boti_franquias_etl` DAG runs two tasks in sequence:
 
-2. Anonimização em Memória
-• Recebe dados brutos (ex.: email_cliente).
-• Aplica hashlib.sha256().
-• Remove o valor original da memória.
-• Persiste somente o hash (email_hash).
+1. `extracao_segura_api` generates 50 synthetic sales records, computes `email_hash`, removes `email_cliente`, and writes the remaining fields to a CSV file.
+2. `carga_banco_dados` reads that CSV and writes it to the PostgreSQL table `vendas_raw`.
 
-3. Carga
-Dados anonimizados são enviados para tabelas PostgreSQL prontas para BI, dbt ou análises avançadas.
+Each run replaces the contents of `vendas_raw`. The DAG has no schedule and must be triggered manually. In the current Compose configuration, newly created DAGs are paused by default.
 
-## Evidências de Execução
-1. Fluxo no Airflow
-DAG executada com sucesso, com logs exibindo o processo de anonimização.
+## Technology Stack
 
-![Fluxo Airflow](https://github.com/ricardoribs/boti-franquias-security/blob/main/airflow_graph.png.PNG)
+- Apache Airflow 2.9.1 for orchestration
+- Python 3.12, pandas, and the Airflow PostgreSQL provider
+- PostgreSQL 13 for Airflow metadata and pipeline output
+- Docker and Docker Compose for the local environment
+- Python `hashlib` with SHA-256 for the email pseudonymization demonstration
 
-2. Validação no Banco
-Consulta SQL mostrando que colunas de PII foram substituídas por hashes irreversíveis.
+## Requirements
 
-![Terminal SQL](https://github.com/ricardoribs/boti-franquias-security/blob/main/resultado_final.png.PNG)
+- Git
+- Docker Engine with the Docker Compose plugin, or Docker Desktop with Compose enabled
+- Available local ports `8080` and `5432`
 
-## Como Executar
-# 1. Clone o repositório
+## Run Locally
+
+Clone the repository and start the services:
+
+```bash
 git clone https://github.com/ricardoribs/boti-franquias-security.git
 cd boti-franquias-security
+docker compose up --build -d
+```
 
-# 2. Suba o ambiente
-docker-compose up -d --build
+Open the Airflow web interface at [http://localhost:8080](http://localhost:8080) and sign in with the local demonstration account:
 
-Acesse o Airflow
-• URL: http://localhost:8080
-• User/Pass: airflow
+- Username: `airflow`
+- Password: `airflow`
 
+Before triggering the DAG, create the Airflow connection expected by the code:
+
+1. In Airflow, open **Admin > Connections** and add a connection.
+2. Set **Connection Id** to `airflow_db` and **Connection Type** to `Postgres`.
+3. Set **Host** to `postgres`, **Database** to `airflow`, **Login** and **Password** to `airflow`, and **Port** to `5432`.
+4. Save the connection.
+
+The Compose file does not create this Airflow connection automatically. Then open the `boti_franquias_etl` DAG, unpause it, and select **Trigger DAG**. The tasks should complete in order, and the output table will be `vendas_raw` in the `airflow` database.
+
+To stop the services while retaining the PostgreSQL volume:
+
+```bash
+docker compose down
+```
+
+To also remove the local PostgreSQL volume and its data:
+
+```bash
+docker compose down -v
+```
+
+## Repository Contents
+
+| Path | Purpose |
+| --- | --- |
+| `dags/etl_franquias.py` | DAG definition, synthetic data generation, hashing, and PostgreSQL load |
+| `docker-compose.yaml` | Local Airflow and PostgreSQL services |
+| `Dockerfile` | Airflow image and Python dependencies |
+| `airflow_graph.png.PNG` | Screenshot of the Airflow DAG graph |
+| `resultado_final.png.PNG` | Screenshot of a sample database result |
+| `logs/` | Airflow logs included with the repository |
+
+## Demonstration Evidence
+
+### Airflow DAG
+
+![Airflow DAG graph](airflow_graph.png.PNG)
+
+### Sample database result
+
+![Sample database result](resultado_final.png.PNG)
+
+## Security Scope and Limitations
+
+This project illustrates where a data transformation can occur in a simple ELT workflow. It is not a production security or LGPD compliance implementation.
+
+- The pipeline uses generated sample data; no external CRM or advertising API is integrated.
+- SHA-256 hashing without a salt or secret key is deterministic and can be vulnerable to guessing attacks. The result is pseudonymized data, not guaranteed anonymous data, and hashing is not encryption.
+- The original email field is removed before the CSV is written, but the value exists in process memory during generation and transformation.
+- The intermediate CSV is written under `/tmp`; the code does not explicitly delete it after loading.
+- The Compose configuration uses demonstration credentials and publishes PostgreSQL on port `5432`. Do not expose this setup to an untrusted network or use its default credentials for real data.
+- The DAG replaces the `vendas_raw` table on each run, so previous output is not retained.
+
+A production deployment would require an appropriate pseudonymization strategy, managed secrets, access controls, network restrictions, retention and cleanup policies, durable storage, monitoring, and separate databases or permissions for application data and Airflow metadata.
